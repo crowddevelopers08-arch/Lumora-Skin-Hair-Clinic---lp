@@ -4,19 +4,38 @@ export const dynamic = 'force-dynamic'
 import { NextRequest, NextResponse } from 'next/server'
 import { isValidIndianPhone, normalizeIndianPhone, sendToTeleCRM, TELECRM_PAGES } from '@/lib/telecrm'
 import { sendToGoogleSheet } from '@/lib/sheets'
-import { LUMORA_LEADS_FORM } from '@/lib/forms'
+import { LEAD_FORMS, LUMORA_LEADS_FORM, LUMORA_OFFER_FORM, type LeadFormName } from '@/lib/forms'
 
 /**
- * Booking form on the landing page (/) — hero, map section and pop-up.
+ * Booking forms on the landing page (/) and the Christmas & New Year offer
+ * page (/offer) — hero, map section and pop-up on each.
+ *
+ * The body's `formName` says which page it came from (see lib/forms.ts):
+ *  - "Lumora LP Leads"    → that sheet tab, TeleCRM PageName lumora-skin-hair-lp
+ *  - "Lumora Offer Leads" → that sheet tab, TeleCRM PageName lumora-offer-lp
+ * Anything else is treated as "Lumora LP Leads".
  *
  * Sent in parallel to:
- *  - the "Lumora LP Leads" tab of the spreadsheet (lumora-apps-script.gs)
+ *  - the matching tab of the spreadsheet (lumora-apps-script.gs)
  *  - TeleCRM, as a "consultation" lead
  * Nothing is stored locally. The visitor sees success if at least one of the
  * two saved it; if both fail they get an error and the call-us fallback.
  */
 
-const FORM_POSITIONS: Record<string, string> = { form1: 'Hero', form2: 'Map section', form3: 'Pop-up' }
+const FORM_POSITIONS: Record<string, string> = {
+  form1: 'Hero',
+  form2: 'Map section',
+  form3: 'Pop-up',
+  'offer-form-hero': 'Hero',
+  'offer-form-location': 'Map section',
+  'offer-form-popup': 'Pop-up',
+}
+
+const OFFER_LABEL = 'Christmas & New Year offer - free consultation (₹300 waived)'
+
+function pickForm(value: unknown): LeadFormName {
+  return (LEAD_FORMS as readonly string[]).includes(value as string) ? (value as LeadFormName) : LUMORA_LEADS_FORM
+}
 
 interface LeadInput {
   name: string
@@ -31,6 +50,7 @@ interface LeadInput {
   fbclid: string
   formId: string
   pageUrl: string
+  formName: LeadFormName
 }
 
 /** Trims a string field and caps its length; anything else becomes ''. */
@@ -40,16 +60,20 @@ function clean(value: unknown, max = 300) {
 
 function sendLeadToTeleCRM(lead: LeadInput) {
   const position = FORM_POSITIONS[lead.formId] || lead.formId || 'Not specified'
+  const isOffer = lead.formName === LUMORA_OFFER_FORM
   return sendToTeleCRM({
     name: lead.name,
     phone: lead.phone,
-    message: `Consultation enquiry - ${lead.concern || 'Skin & hair treatment'} at Lumora Skin and Hair`,
+    message: isOffer
+      ? `${OFFER_LABEL} - ${lead.concern || 'Skin & hair treatment'} at Lumora Skin and Hair`
+      : `Consultation enquiry - ${lead.concern || 'Skin & hair treatment'} at Lumora Skin and Hair`,
     requestType: 'consultation',
-    pageName: TELECRM_PAGES.lead,
-    formName: LUMORA_LEADS_FORM,
+    pageName: isOffer ? TELECRM_PAGES.offer : TELECRM_PAGES.lead,
+    formName: lead.formName,
     sourceUrl: lead.pageUrl,
     notes: [
-      `Lead Source: ${LUMORA_LEADS_FORM}`,
+      `Lead Source: ${lead.formName}`,
+      ...(isOffer ? [`Offer: ${OFFER_LABEL}`] : []),
       `Live URL: ${lead.pageUrl || 'Not provided'}`,
       `Concern: ${lead.concern || 'Not specified'}`,
       `Form: ${position}`,
@@ -86,7 +110,7 @@ function sendLeadToSheet(lead: LeadInput) {
     fbclid: lead.fbclid,
     formId: lead.formId,
     pageUrl: lead.pageUrl,
-    formName: LUMORA_LEADS_FORM,
+    formName: lead.formName,
   })
 }
 
@@ -125,6 +149,7 @@ export async function POST(req: NextRequest) {
     fbclid: clean(body.fbclid, 500),
     formId: clean(body.formId, 40),
     pageUrl: clean(body.pageUrl, 1000),
+    formName: pickForm(body.formName),
   }
 
   const [sheetResult, crmResult] = await Promise.allSettled([sendLeadToSheet(lead), sendLeadToTeleCRM(lead)])
@@ -141,7 +166,7 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json(
-    { success: true, sheet, crm, route: LUMORA_LEADS_FORM, timestamp: new Date().toISOString() },
+    { success: true, sheet, crm, route: lead.formName, timestamp: new Date().toISOString() },
     { status: 201 },
   )
 }

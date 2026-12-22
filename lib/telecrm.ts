@@ -14,6 +14,7 @@ export const SITE_URL = `${(process.env.NEXT_PUBLIC_SITE_URL || "https://lumoras
 /** TeleCRM PageName per form — how the team filters the inbox. */
 export const TELECRM_PAGES = {
   lead: "lumora-skin-hair-lp",
+  offer: "lumora-offer-lp",
   feedback: "lumora-client-feedback",
 } as const
 
@@ -40,7 +41,7 @@ export interface TeleCRMInput {
   /** One-line summary, shown first in the lead's notes. */
   message: string
   requestType: "consultation" | "feedback"
-  /** TELECRM_PAGES.lead / .feedback */
+  /** TELECRM_PAGES.lead / .offer / .feedback */
   pageName: string
   /** Label shown in TeleCRM's FormName — see lib/forms.ts. */
   formName: string

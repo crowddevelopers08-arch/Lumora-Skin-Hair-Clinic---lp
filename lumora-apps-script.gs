@@ -1,14 +1,21 @@
 /* ============================================================
    Lumora Skin & Hair Clinic
-   Google Apps Script — LP LEADS + CLIENT FEEDBACK + META AUDIENCE SYNC
+   Google Apps Script — LP LEADS + OFFER LEADS + CLIENT FEEDBACK + META AUDIENCE SYNC
 
-   One web-app deployment, two payloads, two tabs:
+   One web-app deployment, two payloads, three tabs:
 
-   1) LEADS — landing page form (/) via /api/leads → lib/sheets.ts
-        { formType:'lead', timestamp, name, phone, area (concern),
-          source, medium, campaign, term, content, gclid, fbclid,
-          formId (form1 hero | form2 map section | form3 pop-up), pageUrl }
-        → tab "Lumora LP Leads"   (= LUMORA_LEADS_FORM in lib/forms.ts)
+   1) LEADS — landing page forms via /api/leads → lib/sheets.ts
+        { formType:'lead', sheetTab, formName, timestamp, name, phone,
+          area (concern), source, medium, campaign, term, content, gclid,
+          fbclid, formId, pageUrl }
+        The payload's sheetTab / formName picks the tab:
+        • "Lumora LP Leads"     main landing page (/)
+              formId: form1 hero | form2 map section | form3 pop-up
+              (= LUMORA_LEADS_FORM in lib/forms.ts)
+        • "Lumora Offer Leads"  Christmas & New Year offer page (/offer)
+              formId: offer-form-hero | offer-form-location | offer-form-popup
+              (= LUMORA_OFFER_FORM in lib/forms.ts)
+        Anything else lands in "Lumora LP Leads".
 
    2) FEEDBACK — /client-feedback via /api/feedback
         { formType:'feedback', timestamp, name, email, phone,
@@ -24,17 +31,17 @@
      1. Open the Google Sheet → Extensions → Apps Script.
      2. Delete everything there, paste this whole file, Save.
      3. Run quickSetup() and authorise when prompted.
-        → creates/formats both tabs and the "Lumora" menu.
+        → creates/formats all three tabs and the "Lumora" menu.
      4. (Optional) Run removeUnusedTabs() to delete every other tab.
      5. Deploy → New deployment → type "Web app"
           Execute as:      Me
           Who has access:  Anyone     ← REQUIRED, or every write fails.
      6. Put the /exec URL in .env and in the hosting env vars as
           GOOGLE_SHEETS_URL=https://script.google.com/macros/s/…/exec
-     7. Run testLead() / testFeedback() to drop sample rows.
+     7. Run testLead() / testOfferLead() / testFeedback() to drop sample rows.
 
    ── META CUSTOM AUDIENCE SYNC ─────────────────────────────────
-     Every 5 minutes, new leads are pushed to a Meta customer-list Custom
+     Every 5 minutes, new leads from BOTH lead tabs are pushed to a Meta customer-list Custom
      Audience — phone, first name, last name and country, SHA-256 hashed
      before they leave Google. The "Meta Audience" column shows each row's
      state: Added / Duplicate / Skipped / Error (errors retry next run).
@@ -54,11 +61,15 @@
 //  CONFIG
 // ─────────────────────────────────────────────────────────────────────────────
 
-var LEADS_TAB    = 'Lumora LP Leads';   // = LUMORA_LEADS_FORM in lib/forms.ts
-var FEEDBACK_TAB = 'Lumora Feedback';   // = FEEDBACK_TAB in lib/sheets.ts
+var LEADS_TAB    = 'Lumora LP Leads';     // = LUMORA_LEADS_FORM in lib/forms.ts
+var OFFER_TAB    = 'Lumora Offer Leads';  // = LUMORA_OFFER_FORM in lib/forms.ts
+var FEEDBACK_TAB = 'Lumora Feedback';     // = FEEDBACK_TAB in lib/sheets.ts
+
+// Tabs that hold leads (same columns, Status dropdown, Meta audience sync).
+var LEAD_TABS = [LEADS_TAB, OFFER_TAB];
 
 // removeUnusedTabs() deletes every tab NOT listed here.
-var KEEP_TABS = [LEADS_TAB, FEEDBACK_TAB];
+var KEEP_TABS = [LEADS_TAB, OFFER_TAB, FEEDBACK_TAB];
 
 // Comma-separated addresses to email on every new lead. '' disables it.
 var NOTIFY_EMAILS = '';
@@ -88,8 +99,12 @@ var STATUS_COLOURS = {
   'Junk':               '#FBE0DE'
 };
 
-// Where each lead form sits on the page (LeadForm `id` prop).
-var FORM_POSITIONS = { form1: 'Hero', form2: 'Map section', form3: 'Pop-up' };
+// Where each lead form sits on its page (the form's `id`).
+var FORM_POSITIONS = {
+  form1: 'Hero', form2: 'Map section', form3: 'Pop-up',                     // main page
+  'offer-form-hero': 'Hero', 'offer-form-location': 'Map section',          // offer page
+  'offer-form-popup': 'Pop-up'
+};
 
 // Brand — sampled from the Lumora logo
 var ESPRESSO = '#412519';  // header
@@ -100,6 +115,7 @@ var HAIRLINE = '#E6D6C5';
 var TABS = {};
 TABS[LEADS_TAB]    = { headers: LEAD_HEADERS,     widths: LEAD_WIDTHS,
                        center: ['Lead ID', 'Phone', 'Status', 'Repeat?', 'Form Position'], wrap: [] };
+TABS[OFFER_TAB]    = TABS[LEADS_TAB];
 TABS[FEEDBACK_TAB] = { headers: FEEDBACK_HEADERS, widths: FEEDBACK_WIDTHS,
                        center: ['Phone', 'Rating'], wrap: ['Suggestions'] };
 
@@ -161,13 +177,14 @@ function _saveLead(ss, data) {
   var phone = _phone(data.phone);
   if (!name || !phone) return { error: 'Lead is missing name or phone' };
 
-  var sheet = _getOrCreateTab(ss, LEADS_TAB);
+  var tab = _leadTab(data);
+  var sheet = _getOrCreateTab(ss, tab);
   var headers = _ensureHeaders(sheet, LEAD_HEADERS);
   var repeat = _valueExists(sheet, headers, 'Phone', phone);
   var formId = _str(data.formId);
   var leadId = _newLeadId();
 
-  var res = _appendByHeaders(sheet, LEADS_TAB, {
+  var res = _appendByHeaders(sheet, tab, {
     'Timestamp':     _str(data.timestamp) || _now(),
     'Lead ID':       leadId,
     'Name':          name,
@@ -187,9 +204,19 @@ function _saveLead(ss, data) {
     'Meta Audience': ''               // filled in by syncMetaAudience()
   });
 
-  _notifyLead(ss, res.values, res.row);
-  Logger.log('Lead ' + leadId + ' saved to row ' + res.row);
-  return { success: true, tab: LEADS_TAB, row: res.row, leadId: leadId, repeat: repeat };
+  _notifyLead(ss, tab, res.values, res.row);
+  Logger.log('Lead ' + leadId + ' saved to ' + tab + ' row ' + res.row);
+  return { success: true, tab: tab, row: res.row, leadId: leadId, repeat: repeat };
+}
+
+// The lead tab named by the payload (sheetTab, else formName); unknown → LEADS_TAB.
+function _leadTab(data) {
+  var wanted = _str(data.sheetTab) || _str(data.formName);
+  return LEAD_TABS.indexOf(wanted) !== -1 ? wanted : LEADS_TAB;
+}
+
+function _isLeadTab(tab) {
+  return LEAD_TABS.indexOf(tab) !== -1;
 }
 
 function _saveFeedback(ss, data) {
@@ -302,16 +329,17 @@ function _newLeadId() {
          Math.floor(Math.random() * 1296).toString(36).toUpperCase();
 }
 
-function _notifyLead(ss, v, row) {
+function _notifyLead(ss, tab, v, row) {
   if (!NOTIFY_EMAILS) return;
   try {
     var lines = LEAD_HEADERS.filter(function (h) { return v[h] && h !== META_COLUMN; })
                             .map(function (h) { return h + ': ' + v[h]; });
     MailApp.sendEmail({
       to: NOTIFY_EMAILS,
-      subject: 'New Lumora lead: ' + v['Name'] + ' (' + v['Phone'] + ')' + (v['Repeat?'] ? ' — repeat' : ''),
-      body: lines.join('\n') + '\n\nOpen: ' + ss.getUrl() + '#gid=' +
-            ss.getSheetByName(LEADS_TAB).getSheetId() + '&range=A' + row
+      subject: (tab === OFFER_TAB ? 'New Lumora OFFER lead: ' : 'New Lumora lead: ') +
+               v['Name'] + ' (' + v['Phone'] + ')' + (v['Repeat?'] ? ' — repeat' : ''),
+      body: 'Tab: ' + tab + '\n' + lines.join('\n') + '\n\nOpen: ' + ss.getUrl() + '#gid=' +
+            ss.getSheetByName(tab).getSheetId() + '&range=A' + row
     });
   } catch (e) {
     Logger.log('Lead email failed: ' + e.message);  // never blocks the write
@@ -388,7 +416,7 @@ function _getOrCreateTab(ss, tab) {
   var headers = _ensureHeaders(s, cfg.headers);
   cfg.widths.forEach(function (w, i) { s.setColumnWidth(i + 1, w); });
   _resetFilter(s, headers.length);
-  if (tab === LEADS_TAB) _applyStatusRules(s, headers);
+  if (_isLeadTab(tab)) _applyStatusRules(s, headers);
   Logger.log('Created tab ' + tab);
   return s;
 }
@@ -401,13 +429,14 @@ function _reformatTab(tab) {
   _styleHeader(s, headers.length);
   cfg.headers.forEach(function (h, i) { var c = _col(headers, h); if (c) s.setColumnWidth(c, cfg.widths[i]); });
   _resetFilter(s, headers.length);
-  if (tab === LEADS_TAB) _applyStatusRules(s, headers);
+  if (_isLeadTab(tab)) _applyStatusRules(s, headers);
   var last = s.getLastRow();
   for (var r = 2; r <= last; r++) _styleDataRow(s, tab, r, headers);
   Logger.log(tab + ' reformatted (' + Math.max(last - 1, 0) + ' rows)');
 }
 
 function reformatLeadsSheet()    { _reformatTab(LEADS_TAB); }
+function reformatOfferSheet()    { _reformatTab(OFFER_TAB); }
 function reformatFeedbackSheet() { _reformatTab(FEEDBACK_TAB); }
 
 // Run this first, from the Apps Script editor.
@@ -415,11 +444,15 @@ function quickSetup() {
   var ss = getSpreadsheet();
   PropertiesService.getScriptProperties().setProperty('SPREADSHEET_ID', ss.getId());
   reformatLeadsSheet();
+  reformatOfferSheet();
   reformatFeedbackSheet();
 
   // A brand-new spreadsheet starts with an empty "Sheet1" — drop it.
   var blank = ss.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(blank);
+  // Tab order: LP leads, then offer leads, then feedback.
+  ss.setActiveSheet(ss.getSheetByName(OFFER_TAB));
+  ss.moveActiveSheet(1);
   ss.setActiveSheet(ss.getSheetByName(LEADS_TAB));
   ss.moveActiveSheet(1);
 
@@ -435,10 +468,11 @@ function quickSetup() {
 function removeUnusedTabs() {
   var ss = getSpreadsheet();
   _getOrCreateTab(ss, LEADS_TAB);  // a sheet must always keep at least one tab
+  _getOrCreateTab(ss, OFFER_TAB);
   _getOrCreateTab(ss, FEEDBACK_TAB);
 
   var doomed = ss.getSheets().filter(function (s) { return KEEP_TABS.indexOf(s.getName()) === -1; });
-  if (!doomed.length) { _say('No unused tabs — only ' + KEEP_TABS.join(' and ') + ' remain.'); return; }
+  if (!doomed.length) { _say('No unused tabs — only ' + KEEP_TABS.join(', ') + ' remain.'); return; }
 
   var names = doomed.map(function (s) { return s.getName(); });
   var ui = _ui();
@@ -508,16 +542,19 @@ function retryMetaAudienceFromMenu() {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var sheet = getSpreadsheet().getSheetByName(LEADS_TAB);
-    var headers = sheet ? _headersOf(sheet) : [];
-    var c = _col(headers, META_COLUMN);
-    if (c && sheet.getLastRow() >= 2) {
-      var range = sheet.getRange(2, c, sheet.getLastRow() - 1, 1);
-      range.setValues(range.getValues().map(function (r) {
-        var s = String(r[0]);
-        return [s.indexOf('Skipped') === 0 || s.indexOf('Error') === 0 ? '' : r[0]];
-      }));
-    }
+    var ss = getSpreadsheet();
+    LEAD_TABS.forEach(function (tab) {
+      var sheet = ss.getSheetByName(tab);
+      var headers = sheet ? _headersOf(sheet) : [];
+      var c = _col(headers, META_COLUMN);
+      if (c && sheet.getLastRow() >= 2) {
+        var range = sheet.getRange(2, c, sheet.getLastRow() - 1, 1);
+        range.setValues(range.getValues().map(function (r) {
+          var s = String(r[0]);
+          return [s.indexOf('Skipped') === 0 || s.indexOf('Error') === 0 ? '' : r[0]];
+        }));
+      }
+    });
   } finally {
     lock.releaseLock();
   }
@@ -525,9 +562,10 @@ function retryMetaAudienceFromMenu() {
 }
 
 /**
- * Pushes every lead not yet in the audience. Three short phases so the script
- * lock (which new form submissions also need) is never held during the call
- * to Meta:
+ * Pushes every lead (from every tab in LEAD_TABS) not yet in the audience.
+ * A number already added from either tab is marked Duplicate, not re-sent.
+ * Three short phases so the script lock (which new form submissions also
+ * need) is never held during the call to Meta:
  *   1. [locked]   claim unsent rows as "Sending…", mark Skipped / Duplicate
  *   2. [unlocked] POST hashed users to Meta
  *   3. [locked]   write Added / Error back, finding each row by its Lead ID
@@ -540,48 +578,54 @@ function syncMetaAudience() {
   if (!lock.tryLock(30000)) return { busy: true };
   var toSend = [], skipped = 0, duplicates = 0;
   try {
-    var sheet = getSpreadsheet().getSheetByName(LEADS_TAB);
-    if (!sheet || sheet.getLastRow() < 2) return { added: 0, failed: 0, skipped: 0, duplicates: 0 };
-
-    var headers = _ensureHeaders(sheet, LEAD_HEADERS);
-    var n = sheet.getLastRow() - 1;
-    var values = sheet.getRange(2, 1, n, headers.length).getValues();
-    var iId = _col(headers, 'Lead ID') - 1, iName = _col(headers, 'Name') - 1,
-        iPhone = _col(headers, 'Phone') - 1, iMeta = _col(headers, META_COLUMN) - 1;
-
-    var ids  = values.map(function (r) { return [r[iId]]; });
-    var meta = values.map(function (r) { return [r[iMeta]]; });
+    var ss = getSpreadsheet();
     var now = Date.now();
+    var known = {};   // hashed phones already in (or on their way to) the audience
+    var tabs = [];
 
-    // Rows typed in by hand have no Lead ID yet — give them one.
-    ids.forEach(function (r) { if (!String(r[0]).trim()) r[0] = _newLeadId(); });
-
-    // Numbers already in (or on their way to) the audience aren't re-sent.
-    var known = {};
-    values.forEach(function (r, i) {
-      var s = String(meta[i][0]);
-      if (s.indexOf('Added') === 0 || (s.indexOf('Sending') === 0 && !_sendingExpired(s, now))) {
-        var u = _metaUser(r[iName], r[iPhone]);
-        if (u) known[u[0]] = true;
-      }
+    // Read every lead tab first, so "known" covers both before anything is claimed.
+    LEAD_TABS.forEach(function (tab) {
+      var sheet = ss.getSheetByName(tab);
+      if (!sheet || sheet.getLastRow() < 2) return;
+      var headers = _ensureHeaders(sheet, LEAD_HEADERS);
+      var n = sheet.getLastRow() - 1;
+      var t = {
+        tab: tab, sheet: sheet, n: n,
+        values: sheet.getRange(2, 1, n, headers.length).getValues(),
+        iId: _col(headers, 'Lead ID') - 1, iName: _col(headers, 'Name') - 1,
+        iPhone: _col(headers, 'Phone') - 1, iMeta: _col(headers, META_COLUMN) - 1
+      };
+      t.ids  = t.values.map(function (r) { return [r[t.iId]]; });
+      t.meta = t.values.map(function (r) { return [r[t.iMeta]]; });
+      // Rows typed in by hand have no Lead ID yet — give them one.
+      t.ids.forEach(function (r) { if (!String(r[0]).trim()) r[0] = _newLeadId(); });
+      t.values.forEach(function (r, i) {
+        var s = String(t.meta[i][0]);
+        if (s.indexOf('Added') === 0 || (s.indexOf('Sending') === 0 && !_sendingExpired(s, now))) {
+          var u = _metaUser(r[t.iName], r[t.iPhone]);
+          if (u) known[u[0]] = true;
+        }
+      });
+      tabs.push(t);
     });
 
-    values.forEach(function (r, i) {
-      var s = String(meta[i][0]).trim();
-      var pending = !s || s.indexOf('Error') === 0 || (s.indexOf('Sending') === 0 && _sendingExpired(s, now));
-      if (!pending) return;
+    tabs.forEach(function (t) {
+      t.values.forEach(function (r, i) {
+        var s = String(t.meta[i][0]).trim();
+        var pending = !s || s.indexOf('Error') === 0 || (s.indexOf('Sending') === 0 && _sendingExpired(s, now));
+        if (!pending) return;
 
-      var user = _metaUser(r[iName], r[iPhone]);
-      if (!user)          { meta[i][0] = 'Skipped: no valid phone'; skipped++; return; }
-      if (known[user[0]]) { meta[i][0] = 'Duplicate: already added'; duplicates++; return; }
+        var user = _metaUser(r[t.iName], r[t.iPhone]);
+        if (!user)          { t.meta[i][0] = 'Skipped: no valid phone'; skipped++; return; }
+        if (known[user[0]]) { t.meta[i][0] = 'Duplicate: already added'; duplicates++; return; }
 
-      known[user[0]] = true;
-      meta[i][0] = 'Sending ' + now;
-      toSend.push({ id: String(ids[i][0]), user: user });
+        known[user[0]] = true;
+        t.meta[i][0] = 'Sending ' + now;
+        toSend.push({ tab: t.tab, id: String(t.ids[i][0]), user: user });
+      });
+      t.sheet.getRange(2, t.iId + 1, t.n, 1).setValues(t.ids);
+      t.sheet.getRange(2, t.iMeta + 1, t.n, 1).setValues(t.meta);
     });
-
-    sheet.getRange(2, iId + 1, n, 1).setValues(ids);
-    sheet.getRange(2, iMeta + 1, n, 1).setValues(meta);
     SpreadsheetApp.flush();
   } finally {
     lock.releaseLock();
@@ -590,7 +634,7 @@ function syncMetaAudience() {
   if (!toSend.length) return { added: 0, failed: 0, skipped: skipped, duplicates: duplicates };
 
   // ── Phase 2: send ──────────────────────────────────────────────────────────
-  var labels = {}, added = 0, failed = 0;
+  var labels = {}, added = 0, failed = 0;   // labels[tab][leadId] = "Added …" / "Error: …"
   for (var start = 0; start < toSend.length; start += META_BATCH_SIZE) {
     var batch = toSend.slice(start, start + META_BATCH_SIZE);
     var label;
@@ -603,23 +647,27 @@ function syncMetaAudience() {
       failed += batch.length;
       Logger.log('Meta sync error: ' + err);
     }
-    batch.forEach(function (p) { labels[p.id] = label; });
+    batch.forEach(function (p) { (labels[p.tab] = labels[p.tab] || {})[p.id] = label; });
   }
 
   // ── Phase 3: record ────────────────────────────────────────────────────────
   lock.waitLock(30000);
   try {
-    var sh = getSpreadsheet().getSheetByName(LEADS_TAB);
-    var hd = _headersOf(sh);
-    var m = sh.getLastRow() - 1;
-    var idCol = sh.getRange(2, _col(hd, 'Lead ID'), m, 1).getValues();
-    var metaRange = sh.getRange(2, _col(hd, META_COLUMN), m, 1);
-    var metaCol = metaRange.getValues();
-    idCol.forEach(function (r, i) {
-      var id = String(r[0]);
-      if (Object.prototype.hasOwnProperty.call(labels, id)) metaCol[i][0] = labels[id];
+    var book = getSpreadsheet();
+    Object.keys(labels).forEach(function (tab) {
+      var sh = book.getSheetByName(tab);
+      if (!sh || sh.getLastRow() < 2) return;
+      var hd = _headersOf(sh);
+      var m = sh.getLastRow() - 1;
+      var idCol = sh.getRange(2, _col(hd, 'Lead ID'), m, 1).getValues();
+      var metaRange = sh.getRange(2, _col(hd, META_COLUMN), m, 1);
+      var metaCol = metaRange.getValues();
+      idCol.forEach(function (r, i) {
+        var id = String(r[0]);
+        if (Object.prototype.hasOwnProperty.call(labels[tab], id)) metaCol[i][0] = labels[tab][id];
+      });
+      metaRange.setValues(metaCol);
     });
-    metaRange.setValues(metaCol);
   } finally {
     lock.releaseLock();
   }
@@ -720,6 +768,27 @@ function testLead() {
     fbclid: 'TEST-FBCLID',
     formId: 'form1',
     pageUrl: 'https://example.com/?utm_source=facebook&utm_medium=paid'
+  });
+}
+
+function testOfferLead() {
+  _mockPost({
+    formType: 'lead',
+    sheetTab: OFFER_TAB,
+    formName: OFFER_TAB,
+    timestamp: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    name: 'Offer Lead Test',
+    phone: '9876543211',
+    area: 'Acne / Acne Scars',
+    source: 'google',
+    medium: 'cpc',
+    campaign: 'christmas-new-year-offer',
+    term: 'skin clinic viluppuram',
+    content: '',
+    gclid: 'TEST-GCLID',
+    fbclid: '',
+    formId: 'offer-form-hero',
+    pageUrl: 'https://example.com/offer?utm_source=google&utm_medium=cpc'
   });
 }
 
