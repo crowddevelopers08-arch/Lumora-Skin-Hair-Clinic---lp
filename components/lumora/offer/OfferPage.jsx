@@ -1,4 +1,3 @@
-import { Manrope } from "next/font/google";
 import O from "./config";
 import OfferBanner from "./OfferBanner";
 import OfferHeader from "./OfferHeader";
@@ -13,9 +12,8 @@ import OfferFooter from "./OfferFooter";
 import OfferStickyBar from "./OfferStickyBar";
 import OfferPopup from "./OfferPopup";
 import ClickTracking from "../ClickTracking";
+import { manrope } from "./font";
 
-/* body font of the offer design (headings use Cinzel, already loaded by the layout) */
-const manrope = Manrope({ subsets: ["latin"], weight: ["400", "500", "600", "700", "800"], display: "swap" });
 
 export const metadata = {
   title: O.meta.title,

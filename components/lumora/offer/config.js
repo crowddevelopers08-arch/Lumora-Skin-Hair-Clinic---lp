@@ -16,9 +16,10 @@ const OFFER = {
   clinic: C.clinic,
   directionsUrl: "https://maps.google.com/?cid=1618596451615079355",
 
-  /* lead form: same API and thank-you page as the main landing page, but its own
-     form name → its own Google Sheet tab ("Lumora Offer Leads") and TeleCRM FormName */
-  tracking: { ...C.tracking, formName: LUMORA_OFFER_FORM },
+  /* lead form: same API as the main landing page, but its own form name → its own
+     Google Sheet tab ("Lumora Offer Leads") and TeleCRM FormName, and its own
+     thank-you page (/offer/thank-you, app/(lumora)/offer/thank-you/page.tsx) */
+  tracking: { ...C.tracking, formName: LUMORA_OFFER_FORM, thankYouUrl: "/offer/thank-you" },
   concerns: C.form.concerns,
   concernLabel: C.form.concernLabel,
 
@@ -131,6 +132,24 @@ const OFFER = {
     now: "₹0",
     button: "Claim Free Consultation →",
     note: "Our team will call you within 30 minutes.",
+  },
+
+  thankYou: {
+    title: "Thank You!",
+    sub: "Your free consultation request has been received.",
+    note: "Our team will call you within 30 minutes.",
+    offerLabel: "YOUR FESTIVE OFFER",
+    offerOld: "₹300",
+    offerNew: "FREE",
+    offerText: "Consultation fee waived this Christmas & New Year",
+    stepsTitle: "What happens next",
+    steps: [
+      "Our team reviews your enquiry.",
+      "We call you within 30 minutes to understand your concern.",
+      "We confirm a convenient time for your free consultation.",
+    ],
+    soonerText: "Need to speak to us sooner?",
+    back: "Back to the Offer",
   },
 
   stickyBar: { call: "Call", whatsapp: "WhatsApp", book: "Claim Offer" },
